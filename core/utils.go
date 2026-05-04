@@ -10,6 +10,19 @@ import (
 	"sync"
 )
 
+var (
+	awsS3Patterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)[a-z0-9.\-_]+\.s3\.amazonaws\.com`),
+		regexp.MustCompile(`(?i)s3://[a-z0-9.\-_]+`),
+		regexp.MustCompile(`(?i)s3-[a-z0-9-]+\.amazonaws\.com/[a-z0-9.\-_]+`),
+		regexp.MustCompile(`(?i)s3\.amazonaws\.com/[a-z0-9.\-_]+`),
+	}
+	staticExts = []string{".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+		".ico", ".woff", ".woff2", ".ttf", ".eot", ".mp3", ".mp4", ".webp", ".webm"}
+	skipPaths = []string{"/static/", "/assets/", "/images/", "/img/", "/css/",
+		"/js/", "/fonts/", "/media/", "/_next/", "/webpack/", "/node_modules/"}
+)
+
 // StringSet is a thread-safe set for string deduplication
 type StringSet struct {
 	items map[string]bool
@@ -96,7 +109,7 @@ func GetSubdomains(body, domain string) []string {
 	var subdomains []string
 	re := regexp.MustCompile(`(?i)[a-zA-Z0-9][-a-zA-Z0-9]*\.` + regexp.QuoteMeta(domain))
 	matches := re.FindAllString(body, -1)
-	
+
 	seen := make(map[string]bool)
 	for _, match := range matches {
 		sub := strings.ToLower(match)
@@ -111,15 +124,9 @@ func GetSubdomains(body, domain string) []string {
 // GetAWSS3Buckets extracts AWS S3 bucket names from response body
 func GetAWSS3Buckets(body string) []string {
 	var buckets []string
-	patterns := []*regexp.Regexp{
-		regexp.MustCompile(`[a-zA-Z0-9.\-_]+\.s3\.amazonaws\.com`),
-		regexp.MustCompile(`s3://[a-zA-Z0-9.\-_]+`),
-		regexp.MustCompile(`s3-[a-zA-Z0-9-]+\.amazonaws\.com/[a-zA-Z0-9.\-_]+`),
-		regexp.MustCompile(`s3\.amazonaws\.com/[a-zA-Z0-9.\-_]+`),
-	}
-	
+
 	seen := make(map[string]bool)
-	for _, pattern := range patterns {
+	for _, pattern := range awsS3Patterns {
 		matches := pattern.FindAllString(body, -1)
 		for _, match := range matches {
 			if !seen[match] {
@@ -150,51 +157,41 @@ func IsSameDomain(urlStr, targetDomain string, includeSubs bool) bool {
 	if err != nil {
 		return false
 	}
-	
+
 	host := strings.ToLower(parsed.Hostname())
 	targetDomain = strings.ToLower(targetDomain)
-	
+
 	if includeSubs {
-		// Check if host ends with .domain or is exactly domain
 		return host == targetDomain || strings.HasSuffix(host, "."+targetDomain)
 	}
-	
-	// Exact domain match only
+
 	return host == targetDomain
 }
 
 // IsInterestingPath checks if a URL path is worth probing for backups
-// (skip static assets, common third-party paths, etc.)
 func IsInterestingPath(urlStr string) bool {
 	parsed, err := url.Parse(urlStr)
 	if err != nil {
 		return false
 	}
-	
+
 	path := strings.ToLower(parsed.Path)
-	
-	// Skip static file extensions
-	staticExts := []string{".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", 
-		".ico", ".woff", ".woff2", ".ttf", ".eot", ".mp3", ".mp4", ".webp", ".webm"}
+
 	for _, ext := range staticExts {
 		if strings.HasSuffix(path, ext) {
 			return false
 		}
 	}
-	
-	// Skip common uninteresting paths
-	skipPaths := []string{"/static/", "/assets/", "/images/", "/img/", "/css/", 
-		"/js/", "/fonts/", "/media/", "/_next/", "/webpack/", "/node_modules/"}
+
 	for _, skip := range skipPaths {
 		if strings.Contains(path, skip) {
 			return false
 		}
 	}
-	
-	// Should have some depth (not just root)
+
 	if path == "" || path == "/" {
 		return false
 	}
-	
+
 	return true
 }
