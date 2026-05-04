@@ -1,3 +1,6 @@
+// Developed by @medjahdi
+// This project is made for the security community.
+
 package main
 
 import (
