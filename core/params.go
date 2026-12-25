@@ -72,7 +72,7 @@ func (p *ParamAnalyzer) AnalyzeURL(urlStr string) []Result {
 	query := parsed.Query()
 	for param, values := range query {
 		lowerParam := strings.ToLower(param)
-		
+
 		// Check if parameter matches sensitive patterns
 		for _, sensitiveParam := range p.sensitiveParams {
 			if strings.Contains(lowerParam, strings.ToLower(sensitiveParam)) {
@@ -114,21 +114,34 @@ func (p *ParamAnalyzer) AnalyzeURL(urlStr string) []Result {
 	return results
 }
 
+var (
+	inputTagRegex  = regexp.MustCompile(`(?i)<input\b[^>]*>`)
+	attributeRegex = regexp.MustCompile(`(?i)([a-z][a-z0-9-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+)
+
+// parseAttributes returns the attributes of an HTML tag, whatever their order
+func parseAttributes(tag string) map[string]string {
+	attrs := make(map[string]string)
+	for _, match := range attributeRegex.FindAllStringSubmatch(tag, -1) {
+		name := strings.ToLower(match[1])
+		if _, exists := attrs[name]; !exists {
+			attrs[name] = match[2] + match[3] + match[4]
+		}
+	}
+	return attrs
+}
+
 // AnalyzeBody checks response body for hidden fields and debug patterns
 func (p *ParamAnalyzer) AnalyzeBody(urlStr string, body []byte) []Result {
 	var results []Result
 	bodyStr := string(body)
 
 	// Look for hidden form fields
-	hiddenFieldRegex := regexp.MustCompile(`<input[^>]*type=["']hidden["'][^>]*name=["']([^"']+)["'][^>]*(?:value=["']([^"']+)["'])?[^>]*>`)
-	matches := hiddenFieldRegex.FindAllStringSubmatch(bodyStr, -1)
-	for _, match := range matches {
-		if len(match) >= 2 {
-			fieldName := match[1]
-			fieldValue := ""
-			if len(match) >= 3 {
-				fieldValue = match[2]
-			}
+	for _, tag := range inputTagRegex.FindAllString(bodyStr, -1) {
+		attrs := parseAttributes(tag)
+		if strings.EqualFold(attrs["type"], "hidden") && attrs["name"] != "" {
+			fieldName := attrs["name"]
+			fieldValue := attrs["value"]
 
 			for _, sensitiveParam := range p.sensitiveParams {
 				if strings.Contains(strings.ToLower(fieldName), strings.ToLower(sensitiveParam)) {
@@ -183,7 +196,7 @@ func (p *ParamAnalyzer) AnalyzeBody(urlStr string, body []byte) []Result {
 		if len(comment) > 1 {
 			commentText := comment[1]
 			lowerComment := strings.ToLower(commentText)
-			
+
 			// Check for sensitive keywords in comments
 			sensitiveKeywords := []string{"password", "secret", "api", "key", "token", "debug", "admin", "todo", "fixme", "hack"}
 			for _, keyword := range sensitiveKeywords {

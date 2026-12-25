@@ -8,12 +8,12 @@ import (
 	"os"
 
 	"github.com/fatih/color"
-	"github.com/spf13/cobra"
 	"github.com/medjahdi/deepvex/core"
+	"github.com/spf13/cobra"
 )
 
 const (
-	Version = "1.0.0"
+	Version = "1.1.0"
 	Author  = "medjahdi"
 )
 
@@ -28,7 +28,7 @@ var rootCmd = &cobra.Command{
 /_____/\___/\___/ .___/ |___/\___/_/|_|  
                /_/                        
 
-DeepVex v1.0.0 - Advanced Web Reconnaissance Tool
+DeepVex v` + Version + ` - Advanced Web Reconnaissance Tool
 Developed by medjahdi
 
 A fast, comprehensive web reconnaissance tool for security professionals.
@@ -36,7 +36,8 @@ Designed for bug bounty hunters and penetration testers who need
 efficient endpoint discovery, parameter analysis, and deep content inspection.
 
 `,
-	Run: run,
+	Version: Version,
+	Run:     run,
 }
 
 func init() {
@@ -81,17 +82,10 @@ func init() {
 	rootCmd.Flags().BoolP("verbose", "v", false, "Enable verbose output")
 
 	// Version
-	rootCmd.Flags().Bool("version", false, "Print version and exit")
+	rootCmd.SetVersionTemplate(fmt.Sprintf("DeepVex v%s by %s\n", Version, Author))
 }
 
 func run(cmd *cobra.Command, args []string) {
-	// Check version flag
-	version, _ := cmd.Flags().GetBool("version")
-	if version {
-		fmt.Printf("DeepVex v%s by %s\n", Version, Author)
-		os.Exit(0)
-	}
-
 	// Get flags
 	targetURL, _ := cmd.Flags().GetString("url")
 	depth, _ := cmd.Flags().GetInt("depth")

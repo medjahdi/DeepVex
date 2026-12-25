@@ -44,8 +44,12 @@ type Output struct {
 	mu         sync.Mutex
 }
 
+// quietMode silences status messages; warnings and errors go to stderr
+var quietMode bool
+
 // NewOutput creates a new Output handler
 func NewOutput(filename string, jsonOutput, quiet bool) (*Output, error) {
+	quietMode = quiet
 	o := &Output{
 		jsonOutput: jsonOutput,
 		quiet:      quiet,
@@ -133,7 +137,7 @@ func (o *Output) printColored(result Result) {
 
 	typeColor.Printf("[%s] ", result.Type)
 	fmt.Printf("%s", result.URL)
-	
+
 	if result.Parameter != "" {
 		ColorYellow.Printf(" | %s", result.Parameter)
 		fmt.Printf("=%s", result.Value)
@@ -149,30 +153,39 @@ func (o *Output) printColored(result Result) {
 
 // Info prints an info message
 func Info(format string, args ...interface{}) {
+	if quietMode {
+		return
+	}
 	ColorBlue.Printf("[*] ")
 	fmt.Printf(format+"\n", args...)
 }
 
 // Success prints a success message
 func Success(format string, args ...interface{}) {
+	if quietMode {
+		return
+	}
 	ColorGreen.Printf("[+] ")
 	fmt.Printf(format+"\n", args...)
 }
 
 // Warning prints a warning message
 func Warning(format string, args ...interface{}) {
-	ColorYellow.Printf("[!] ")
-	fmt.Printf(format+"\n", args...)
+	ColorYellow.Fprintf(os.Stderr, "[!] ")
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
 }
 
 // Error prints an error message
 func Error(format string, args ...interface{}) {
-	ColorRed.Printf("[-] ")
-	fmt.Printf(format+"\n", args...)
+	ColorRed.Fprintf(os.Stderr, "[-] ")
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
 }
 
 // PrintBanner prints the tool banner
 func PrintBanner() {
+	if quietMode {
+		return
+	}
 	banner := `
     ____                 _    __         
    / __ \___  ___  ____ | |  / /__  _  __
@@ -188,4 +201,3 @@ func PrintBanner() {
 	ColorRed.Println("---------------------------------------------------")
 	fmt.Println()
 }
-

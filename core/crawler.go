@@ -5,6 +5,9 @@ package core
 
 import (
 	"crypto/tls"
+	"errors"
+	"fmt"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,7 +25,7 @@ type Config struct {
 	Concurrent      int
 	Timeout         int
 	Delay           int
-	RandomDelay     int  // Max random delay for jitter
+	RandomDelay     int // Max random delay for jitter
 	UserAgent       string
 	Proxy           string
 	Cookie          string
@@ -43,23 +46,26 @@ type Config struct {
 
 // Crawler is the main web crawler
 type Crawler struct {
-	config            Config
-	collector         *colly.Collector
-	jsCollector       *colly.Collector
-	output            *Output
-	paramAnalyzer     *ParamAnalyzer
-	sensitiveChecker  *SensitiveChecker
-	linkFinder        *LinkFinderExtractor
-	externalSources   *ExternalSources
-	stealth           *Stealth
-	deepAnalyzer      *DeepAnalyzer
-	urlSet            *StringSet
-	jsSet             *StringSet
-	formSet           *StringSet
-	backupSet         *StringSet
-	domain            string
-	baseURL           *url.URL
-	wg                sync.WaitGroup
+	config           Config
+	collector        *colly.Collector
+	jsCollector      *colly.Collector
+	backupCollector  *colly.Collector
+	output           *Output
+	paramAnalyzer    *ParamAnalyzer
+	sensitiveChecker *SensitiveChecker
+	linkFinder       *LinkFinderExtractor
+	externalSources  *ExternalSources
+	stealth          *Stealth
+	deepAnalyzer     *DeepAnalyzer
+	urlSet           *StringSet
+	jsSet            *StringSet
+	formSet          *StringSet
+	backupSet        *StringSet
+	scriptSet        *StringSet
+	scope            *Scope
+	domain           string
+	baseURL          *url.URL
+	pending          sync.WaitGroup // Running requests
 }
 
 // NewCrawler creates a new crawler instance
@@ -69,6 +75,14 @@ func NewCrawler(config Config) (*Crawler, error) {
 	if err != nil {
 		return nil, err
 	}
+	if (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Hostname() == "" {
+		return nil, errors.New("target must be a full URL such as https://example.com")
+	}
+
+	if baseURL.Path == "" {
+		baseURL.Path = "/"
+	}
+	baseURL.Fragment = ""
 
 	// Create output handler
 	output, err := NewOutput(config.OutputFile, config.JSONOutput, config.Quiet)
@@ -78,7 +92,6 @@ func NewCrawler(config Config) (*Crawler, error) {
 
 	// Create main collector
 	c := colly.NewCollector(
-		colly.Async(true),
 		colly.MaxDepth(config.MaxDepth),
 		colly.IgnoreRobotsTxt(),
 	)
@@ -93,14 +106,34 @@ func NewCrawler(config Config) (*Crawler, error) {
 	// Set proxy if provided
 	if config.Proxy != "" {
 		proxyURL, err := url.Parse(config.Proxy)
-		if err == nil {
-			transport.Proxy = http.ProxyURL(proxyURL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid proxy URL: %w", err)
 		}
+		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
+	// Custom headers, sent to in-scope hosts only
+	var headers [][2]string
+	for _, header := range config.Headers {
+		key, value, found := strings.Cut(header, ":")
+		if !found || strings.TrimSpace(key) == "" {
+			return nil, fmt.Errorf("invalid header %q, expected \"Name: value\"", header)
+		}
+		headers = append(headers, [2]string{strings.TrimSpace(key), strings.TrimSpace(value)})
+	}
+
+	scope := NewScope(baseURL, config.IncludeSubs)
+	scriptSet := NewStringSet()
+
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   time.Duration(config.Timeout) * time.Second,
+		Transport: &scopedTransport{
+			base:    transport,
+			scope:   scope,
+			cookie:  config.Cookie,
+			headers: headers,
+			scripts: scriptSet,
+		},
+		Timeout: time.Duration(config.Timeout) * time.Second,
 	}
 
 	// Disable redirects if requested
@@ -139,27 +172,22 @@ func NewCrawler(config Config) (*Crawler, error) {
 		c.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 	}
 
-	// URL filters - stay within domain
-	domain := GetDomain(baseURL)
-	if config.IncludeSubs {
-		c.AllowedDomains = nil // Allow all subdomains
-	} else {
-		c.AllowedDomains = []string{baseURL.Hostname()}
-	}
-
 	// Disallow static resources
 	disallowedRegex := regexp.MustCompile(`(?i)\.(png|apng|bmp|gif|ico|jpg|jpeg|svg|tif|tiff|webp|mp3|mp4|wav|webm|woff|woff2|ttf|otf|eot|css)(?:\?|#|$)`)
 	c.DisallowedURLFilters = append(c.DisallowedURLFilters, disallowedRegex)
 
 	// Clone for JS processing
 	jsCollector := c.Clone()
-	jsCollector.AllowedDomains = nil // Allow external JS files
+
+	// Clone for backup file probing
+	backupCollector := c.Clone()
 
 	// Create crawler
 	crawler := &Crawler{
 		config:           config,
 		collector:        c,
 		jsCollector:      jsCollector,
+		backupCollector:  backupCollector,
 		output:           output,
 		paramAnalyzer:    NewParamAnalyzer(output),
 		sensitiveChecker: NewSensitiveChecker(output),
@@ -171,12 +199,15 @@ func NewCrawler(config Config) (*Crawler, error) {
 		jsSet:            NewStringSet(),
 		formSet:          NewStringSet(),
 		backupSet:        NewStringSet(),
-		domain:           domain,
+		scriptSet:        scriptSet,
+		scope:            scope,
+		domain:           GetDomain(baseURL),
 		baseURL:          baseURL,
 	}
 
 	// Setup handlers
 	crawler.setupHandlers()
+	crawler.setupBackupHandlers()
 
 	return crawler, nil
 }
@@ -185,54 +216,27 @@ func NewCrawler(config Config) (*Crawler, error) {
 func (c *Crawler) setupHandlers() {
 	// Stealth mode: set random headers per request
 	if c.config.StealthMode || c.config.RandomUA {
-		c.collector.OnRequest(func(r *colly.Request) {
-			// Set random User-Agent per request
-			r.Headers.Set("User-Agent", c.stealth.GetRandomUserAgent())
-			
-			// Set browser-like headers in stealth mode
-			if c.config.StealthMode {
-				headers := c.stealth.GetHeaders(c.domain)
-				for key, value := range headers {
-					r.Headers.Set(key, value)
+		collectors := []*colly.Collector{c.collector, c.jsCollector, c.backupCollector}
+		for _, collector := range collectors {
+			collector.OnRequest(func(r *colly.Request) {
+				// Set random User-Agent per request, unless one was given
+				if c.config.UserAgent == "" {
+					r.Headers.Set("User-Agent", c.stealth.GetRandomUserAgent())
 				}
-			}
-		})
-		
-		// Also for JS collector
-		c.jsCollector.OnRequest(func(r *colly.Request) {
-			r.Headers.Set("User-Agent", c.stealth.GetRandomUserAgent())
-			if c.config.StealthMode {
-				headers := c.stealth.GetHeaders(c.domain)
-				for key, value := range headers {
-					r.Headers.Set(key, value)
+
+				// Set browser-like headers in stealth mode
+				if c.config.StealthMode {
+					for key, value := range c.stealth.GetHeaders(c.domain) {
+						r.Headers.Set(key, value)
+					}
 				}
-			}
-		})
-	}
-
-	// Set custom cookie
-	if c.config.Cookie != "" {
-		c.collector.OnRequest(func(r *colly.Request) {
-			r.Headers.Set("Cookie", c.config.Cookie)
-		})
-	}
-
-	// Set custom headers
-	for _, header := range c.config.Headers {
-		parts := strings.SplitN(header, ":", 2)
-		if len(parts) == 2 {
-			key := strings.TrimSpace(parts[0])
-			value := strings.TrimSpace(parts[1])
-			c.collector.OnRequest(func(r *colly.Request) {
-				r.Headers.Set(key, value)
 			})
 		}
 	}
 
 	// Handle href links
 	c.collector.OnHTML("a[href]", func(e *colly.HTMLElement) {
-		link := e.Request.AbsoluteURL(e.Attr("href"))
-		link = NormalizeURL(c.baseURL, e.Attr("href"))
+		link := NormalizeURL(e.Request.URL, e.Request.AbsoluteURL(e.Attr("href")))
 		if link == "" {
 			return
 		}
@@ -244,7 +248,9 @@ func (c *Crawler) setupHandlers() {
 				Source:     e.Request.URL.String(),
 				StatusCode: 0,
 			})
-			e.Request.Visit(link)
+			if c.scope.AllowsURL(link) {
+				c.start(func() { e.Request.Visit(link) })
+			}
 		}
 	})
 
@@ -278,14 +284,16 @@ func (c *Crawler) setupHandlers() {
 
 	// Handle script sources
 	c.collector.OnHTML("script[src]", func(e *colly.HTMLElement) {
-		jsURL := e.Request.AbsoluteURL(e.Attr("src"))
+		jsURL := NormalizeURL(e.Request.URL, e.Request.AbsoluteURL(e.Attr("src")))
 		if jsURL != "" && c.jsSet.Add(jsURL) {
 			c.output.WriteResult(Result{
 				Type:   "js",
 				URL:    jsURL,
 				Source: e.Request.URL.String(),
 			})
-			c.jsCollector.Visit(jsURL)
+			// Pages may load scripts from other hosts, so these are fetched too
+			c.scriptSet.Add(jsURL)
+			c.start(func() { c.jsCollector.Visit(jsURL) })
 		}
 	})
 
@@ -328,53 +336,35 @@ func (c *Crawler) setupHandlers() {
 			for _, result := range c.deepAnalyzer.ExtractAPIKeys(urlStr, r.Body) {
 				c.output.WriteResult(result)
 			}
-			
+
 			// Detect WAF/CDN
 			wafName, wafResults := c.deepAnalyzer.DetectWAF(*r.Headers)
 			for _, result := range wafResults {
 				c.output.WriteResult(result)
 			}
 			if wafName != "" && c.config.Verbose {
-				Warning("WAF Detected: %s - adapting crawl behavior", wafName)
+				Warning("WAF detected: %s", wafName)
 			}
-			
+
 			// Extract AJAX endpoints from HTML/JS content
 			for _, result := range c.deepAnalyzer.ExtractAJAXEndpoints(urlStr, r.Body) {
 				c.output.WriteResult(result)
 				// Try to visit the AJAX endpoint
 				if result.URL != "" && !strings.HasPrefix(result.URL, "http") {
 					resolved := NormalizeURL(r.Request.URL, result.URL)
-					if resolved != "" {
-						c.collector.Visit(resolved)
-					}
+					c.visit(c.collector, resolved)
 				}
 			}
-			
+
 			// Find service workers
 			for _, result := range c.deepAnalyzer.FindServiceWorker(urlStr, r.Body) {
 				c.output.WriteResult(result)
 				// Visit service worker scripts
-				resolved := NormalizeURL(r.Request.URL, result.URL)
-				if resolved != "" {
-					c.jsCollector.Visit(resolved)
-				}
+				c.visit(c.jsCollector, NormalizeURL(r.Request.URL, result.URL))
 			}
-			
-			// Smart backup file detection - only probe interesting paths
-			if IsInterestingPath(urlStr) && IsSameDomain(urlStr, c.domain, false) {
-				// Only probe high-value backup extensions
-				smartBackupExts := []string{".bak", ".backup", ".old", ".orig", "~", ".swp"}
-				for _, ext := range smartBackupExts {
-					backupPath := urlStr + ext
-					if c.backupSet.Add(backupPath) {
-						c.output.WriteResult(Result{
-							Type:   "backup-probe",
-							URL:    backupPath,
-							Source: urlStr,
-						})
-					}
-				}
-			}
+
+			// Look for backup copies of interesting pages
+			c.probeBackups(r.Request.URL)
 		}
 
 		// Find subdomains in response
@@ -409,32 +399,29 @@ func (c *Crawler) setupHandlers() {
 		}
 
 		urlStr := r.Request.URL.String()
-		
+
 		// Extract links from JavaScript
 		links := c.linkFinder.ExtractLinks(string(r.Body))
 		for _, link := range links {
 			resolvedURL := NormalizeURL(r.Request.URL, link)
-			if resolvedURL == "" || !c.urlSet.Add(resolvedURL) {
+
+			// Only output links that are in scope
+			if !c.scope.AllowsURL(resolvedURL) || !c.urlSet.Add(resolvedURL) {
 				continue
 			}
-			
-			// Only output links that match the target domain
-			if !IsSameDomain(resolvedURL, c.domain, c.config.IncludeSubs) {
-				continue
-			}
-			
+
 			c.output.WriteResult(Result{
 				Type:   "linkfinder",
 				URL:    resolvedURL,
 				Source: urlStr,
 			})
-			
+
 			// Visit if it's a JS file
 			ext := GetExtension(resolvedURL)
 			if ext == ".js" || ext == ".json" {
-				c.jsCollector.Visit(resolvedURL)
+				c.visit(c.jsCollector, resolvedURL)
 			} else {
-				c.collector.Visit(resolvedURL)
+				c.visit(c.collector, resolvedURL)
 			}
 		}
 
@@ -444,21 +431,18 @@ func (c *Crawler) setupHandlers() {
 			for _, result := range c.deepAnalyzer.ExtractAPIKeys(urlStr, r.Body) {
 				c.output.WriteResult(result)
 			}
-			
+
 			// Extract AJAX endpoints from JS
 			for _, result := range c.deepAnalyzer.ExtractAJAXEndpoints(urlStr, r.Body) {
 				c.output.WriteResult(result)
 			}
-			
+
 			// Parse source maps
 			for _, result := range c.deepAnalyzer.ParseSourceMap(urlStr, r.Body) {
 				c.output.WriteResult(result)
 				// Visit source map files
 				if result.Type == "source-map" && !strings.HasPrefix(result.URL, "data:") {
-					resolved := NormalizeURL(r.Request.URL, result.URL)
-					if resolved != "" {
-						c.jsCollector.Visit(resolved)
-					}
+					c.visit(c.jsCollector, NormalizeURL(r.Request.URL, result.URL))
 				}
 			}
 		}
@@ -466,9 +450,85 @@ func (c *Crawler) setupHandlers() {
 
 	// Error handler
 	c.collector.OnError(func(r *colly.Response, err error) {
-		if c.config.Verbose {
+		if r.Request.URL.String() == c.baseURL.String() {
+			Error("Could not load the target %s: %v", c.config.URL, err)
+		} else if c.config.Verbose {
 			Warning("Error visiting %s: %v", r.Request.URL.String(), err)
 		}
+	})
+}
+
+// backupExts are the backup extensions probed for interesting pages
+var backupExts = []string{".bak", ".backup", ".old", ".orig", "~", ".swp"}
+
+// start runs a request in the background. Requests are only started by Run or by
+// the handlers of a running request, so pending cannot reach zero too early.
+func (c *Crawler) start(request func()) {
+	c.pending.Add(1)
+	go func() {
+		defer c.pending.Done()
+		request()
+	}()
+}
+
+// visit requests a URL if it is in scope
+func (c *Crawler) visit(collector *colly.Collector, urlStr string) {
+	if c.scope.AllowsURL(urlStr) {
+		c.start(func() { collector.Visit(urlStr) })
+	}
+}
+
+// probeBackups looks for backup copies of a page. It first asks for a file that
+// cannot exist: if the server answers 200 to that, a 200 for a backup name
+// proves nothing and the page is skipped.
+func (c *Crawler) probeBackups(page *url.URL) {
+	target := *page
+	target.RawQuery, target.Fragment = "", ""
+	target.RawPath = ""
+	target.Path = strings.TrimSuffix(target.Path, "/")
+	base := target.String()
+
+	if !IsInterestingPath(base) || !c.scope.Allows(&target) || !c.backupSet.Add(base) {
+		return
+	}
+
+	ctx := colly.NewContext()
+	ctx.Put("backup-base", base)
+	control := fmt.Sprintf("%s-%08x%s", base, rand.Uint32(), backupExts[0])
+	c.start(func() { c.backupCollector.Request("GET", control, nil, ctx, nil) })
+}
+
+// setupBackupHandlers handles the answers to backup probes
+func (c *Crawler) setupBackupHandlers() {
+	// The made-up file does not exist, so real answers can be trusted
+	c.backupCollector.OnError(func(r *colly.Response, err error) {
+		base := r.Ctx.Get("backup-base")
+		if base == "" || r.StatusCode < 400 || r.StatusCode >= 500 {
+			return
+		}
+		for _, ext := range backupExts {
+			backupURL := base + ext
+			ctx := colly.NewContext()
+			ctx.Put("backup-url", backupURL)
+			ctx.Put("backup-source", base)
+			c.start(func() { c.backupCollector.Request("GET", backupURL, nil, ctx, nil) })
+		}
+	})
+
+	c.backupCollector.OnResponse(func(r *colly.Response) {
+		// A redirected probe is not a backup file
+		backupURL := r.Ctx.Get("backup-url")
+		if backupURL == "" || r.StatusCode != http.StatusOK || len(r.Body) == 0 ||
+			r.Request.URL.String() != backupURL {
+			return
+		}
+		c.output.WriteResult(Result{
+			Type:       "backup-probe",
+			URL:        backupURL,
+			Source:     r.Ctx.Get("backup-source"),
+			Confidence: "Medium",
+			StatusCode: r.StatusCode,
+		})
 	})
 }
 
@@ -479,36 +539,40 @@ func (c *Crawler) Run() {
 	Info("Target: %s", c.config.URL)
 	Info("Depth: %d | Threads: %d | Timeout: %ds", c.config.MaxDepth, c.config.Concurrent, c.config.Timeout)
 
+	// Start with the target itself
+	Info("Starting web crawler...")
+	c.visit(c.collector, c.baseURL.String())
+
 	// Fetch from external sources if enabled
-	var externalURLs []string
-	if c.config.UseWayback || c.config.UseCommonCrawl || c.config.UseOTX {
+	selected := SourceSelection{
+		Wayback:     c.config.UseWayback,
+		CommonCrawl: c.config.UseCommonCrawl,
+		OTX:         c.config.UseOTX,
+	}
+	if selected != (SourceSelection{}) {
 		Info("Fetching from external sources...")
-		externalURLs = c.externalSources.FetchAll(c.domain)
+		sourceDomain := c.baseURL.Hostname()
+		if c.config.IncludeSubs {
+			sourceDomain = c.domain
+		}
+		externalURLs := c.externalSources.Fetch(sourceDomain, selected)
 		Success("Fetched %d unique URLs from external sources", len(externalURLs))
 
-		// Output and visit external URLs
 		for _, extURL := range externalURLs {
-			if c.urlSet.Add(extURL) {
+			if c.scope.AllowsURL(extURL) && c.urlSet.Add(extURL) {
 				c.output.WriteResult(Result{
 					Type:   "external",
 					URL:    extURL,
 					Source: "external-sources",
 				})
-				c.collector.Visit(extURL)
+				c.visit(c.collector, extURL)
 			}
 		}
 	}
 
-	// Start crawling
-	Info("Starting web crawler...")
-	c.collector.Visit(c.config.URL)
-	
 	// Wait for completion
-	c.collector.Wait()
-	c.jsCollector.Wait()
+	c.pending.Wait()
 
 	Success("Crawling complete!")
 	c.output.Close()
 }
-
-

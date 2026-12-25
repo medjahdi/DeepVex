@@ -13,7 +13,7 @@ var linkFinderPatterns = []*regexp.Regexp{
 	// Relative and absolute URLs
 	regexp.MustCompile(`(?:"|')(((?:[a-zA-Z]{1,10}://|//)[^"'/]{1,}\.[a-zA-Z]{2,}[^"']{0,})|((?:/|\.\./|\./)[^"'><,;| *()(%%$^/\\\[\]][^"'><,;|()]{1,})|([a-zA-Z0-9_\-/]{1,}/[a-zA-Z0-9_\-/]{1,}\.(?:[a-zA-Z]{1,4}|action)(?:[\?|#][^"|']{0,}|))|([a-zA-Z0-9_\-/]{1,}/[a-zA-Z0-9_\-/]{3,}(?:[\?|#][^"|']{0,}|))|([a-zA-Z0-9_\-]{1,}\.(?:php|asp|aspx|jsp|json|action|html|js|txt|xml)(?:[\?|#][^"|']{0,}|)))(?:"|')`),
 	// API endpoints
-	regexp.MustCompile(`["']/(api|v[0-9]+|rest|graphql)/[^"']+["']`),
+	regexp.MustCompile(`["'](/(?:api|v[0-9]+|rest|graphql)/[^"']+)["']`),
 	// Paths starting with /
 	regexp.MustCompile(`["'](/[a-zA-Z0-9_\-]+(?:/[a-zA-Z0-9_\-]+)*(?:\.[a-zA-Z]+)?(?:\?[^"']+)?)["']`),
 }
@@ -21,9 +21,9 @@ var linkFinderPatterns = []*regexp.Regexp{
 // excludePatterns to filter out false positives
 var excludePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:image|text|application)/`), // MIME types
-	regexp.MustCompile(`^\d+px$`),                       // CSS sizes
+	regexp.MustCompile(`^\d+px$`),                      // CSS sizes
 	regexp.MustCompile(`^#[a-fA-F0-9]{3,6}$`),          // Color codes
-	regexp.MustCompile(`^data:`),                        // Data URIs
+	regexp.MustCompile(`^data:`),                       // Data URIs
 }
 
 // LinkFinderExtractor extracts links from JavaScript
@@ -63,12 +63,12 @@ func (l *LinkFinderExtractor) ExtractLinks(content string) []string {
 func (l *LinkFinderExtractor) cleanLink(link string) string {
 	link = strings.Trim(link, `"'`)
 	link = strings.TrimSpace(link)
-	
+
 	// Skip empty or too short links
 	if len(link) < 2 {
 		return ""
 	}
-	
+
 	// Skip common false positives
 	skipPrefixes := []string{
 		"#", "javascript:", "mailto:", "tel:", "data:",

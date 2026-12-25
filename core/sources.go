@@ -31,27 +31,38 @@ func NewExternalSources(output *Output, includeSubs bool) *ExternalSources {
 	}
 }
 
-// FetchAll fetches URLs from all external sources
-func (e *ExternalSources) FetchAll(domain string) []string {
+// SourceSelection says which external sources to query
+type SourceSelection struct {
+	Wayback     bool
+	CommonCrawl bool
+	OTX         bool
+}
+
+// Fetch fetches URLs from the selected external sources
+func (e *ExternalSources) Fetch(domain string, selected SourceSelection) []string {
 	var allURLs []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
 	sources := []struct {
-		name string
-		fn   func(string) ([]string, error)
+		name    string
+		enabled bool
+		fn      func(string) ([]string, error)
 	}{
-		{"wayback", e.FetchWayback},
-		{"commoncrawl", e.FetchCommonCrawl},
-		{"otx", e.FetchOTX},
+		{"wayback", selected.Wayback, e.FetchWayback},
+		{"commoncrawl", selected.CommonCrawl, e.FetchCommonCrawl},
+		{"otx", selected.OTX, e.FetchOTX},
 	}
 
 	for _, source := range sources {
+		if !source.enabled {
+			continue
+		}
 		wg.Add(1)
 		go func(name string, fetch func(string) ([]string, error)) {
 			defer wg.Done()
 			Info("Fetching from %s...", name)
-			
+
 			urls, err := fetch(domain)
 			if err != nil {
 				Warning("Error fetching from %s: %v", name, err)

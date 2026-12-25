@@ -76,35 +76,31 @@ type StealthConfig struct {
 // Stealth provides anti-bot detection features
 type Stealth struct {
 	config StealthConfig
-	rng    *rand.Rand
 }
 
 // NewStealth creates a new Stealth instance
 func NewStealth(config StealthConfig) *Stealth {
-	return &Stealth{
-		config: config,
-		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
-	}
+	return &Stealth{config: config}
 }
 
 // GetRandomUserAgent returns a random User-Agent string
 func (s *Stealth) GetRandomUserAgent() string {
-	return UserAgents[s.rng.Intn(len(UserAgents))]
+	return UserAgents[rand.Intn(len(UserAgents))]
 }
 
 // GetRandomAccept returns a random Accept header
 func (s *Stealth) GetRandomAccept() string {
-	return AcceptHeaders[s.rng.Intn(len(AcceptHeaders))]
+	return AcceptHeaders[rand.Intn(len(AcceptHeaders))]
 }
 
 // GetRandomAcceptLanguage returns a random Accept-Language header
 func (s *Stealth) GetRandomAcceptLanguage() string {
-	return AcceptLanguages[s.rng.Intn(len(AcceptLanguages))]
+	return AcceptLanguages[rand.Intn(len(AcceptLanguages))]
 }
 
 // GetRandomReferer returns a random Referer (or empty)
 func (s *Stealth) GetRandomReferer(targetDomain string) string {
-	ref := Referers[s.rng.Intn(len(Referers))]
+	ref := Referers[rand.Intn(len(Referers))]
 	if ref == "https://www.google.com/search?q=" {
 		return ref + targetDomain
 	}
@@ -116,7 +112,7 @@ func (s *Stealth) GetRandomDelay() time.Duration {
 	if s.config.MaxDelay <= s.config.MinDelay {
 		return time.Duration(s.config.MinDelay) * time.Millisecond
 	}
-	jitter := s.rng.Intn(s.config.MaxDelay - s.config.MinDelay)
+	jitter := rand.Intn(s.config.MaxDelay - s.config.MinDelay)
 	delay := s.config.MinDelay + jitter
 	return time.Duration(delay) * time.Millisecond
 }
@@ -124,25 +120,24 @@ func (s *Stealth) GetRandomDelay() time.Duration {
 // GetHeaders returns randomized headers that look like a real browser
 func (s *Stealth) GetHeaders(targetDomain string) map[string]string {
 	headers := map[string]string{
-		"Accept":          s.GetRandomAccept(),
-		"Accept-Language": s.GetRandomAcceptLanguage(),
-		"Accept-Encoding": "gzip, deflate, br",
-		"Connection":      "keep-alive",
+		"Accept":                    s.GetRandomAccept(),
+		"Accept-Language":           s.GetRandomAcceptLanguage(),
+		"Connection":                "keep-alive",
 		"Upgrade-Insecure-Requests": "1",
-		"Sec-Fetch-Dest":  "document",
-		"Sec-Fetch-Mode":  "navigate",
-		"Sec-Fetch-Site":  "none",
-		"Sec-Fetch-User":  "?1",
-		"Cache-Control":   "max-age=0",
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "none",
+		"Sec-Fetch-User":            "?1",
+		"Cache-Control":             "max-age=0",
 	}
 
 	// Randomly add DNT header
-	if s.rng.Intn(2) == 0 {
+	if rand.Intn(2) == 0 {
 		headers["DNT"] = "1"
 	}
 
 	// Randomly add referer
-	if s.rng.Intn(3) != 0 { // 66% chance to have referer
+	if rand.Intn(3) != 0 { // 66% chance to have referer
 		ref := s.GetRandomReferer(targetDomain)
 		if ref != "" {
 			headers["Referer"] = ref
@@ -160,5 +155,5 @@ func (s *Stealth) Sleep() {
 // ShouldSkipRequest occasionally skips requests to appear more human
 func (s *Stealth) ShouldSkipRequest() bool {
 	// 2% chance to skip (simulates user abandoning page load)
-	return s.rng.Intn(100) < 2
+	return rand.Intn(100) < 2
 }

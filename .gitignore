@@ -1,6 +1,5 @@
 # Binaries
-ultrafinder
-ultrafinder.exe
+/deepvex
 *.exe
 *.dll
 *.so
@@ -12,8 +11,7 @@ ultrafinder.exe
 !go.mod
 !go.sum
 
-# Test files
-*_test.go
+# Test coverage
 coverage.out
 
 # IDE/Editor

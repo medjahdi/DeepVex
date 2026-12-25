@@ -54,20 +54,11 @@ func (s *StringSet) Contains(item string) bool {
 	return s.items[item]
 }
 
-// GetDomain extracts the domain from a URL
-func GetDomain(site *url.URL) string {
-	host := site.Hostname()
-	parts := strings.Split(host, ".")
-	if len(parts) >= 2 {
-		return parts[len(parts)-2] + "." + parts[len(parts)-1]
-	}
-	return host
-}
-
-// NormalizeURL cleans and normalizes a URL
+// NormalizeURL resolves a link and removes its fragment. It returns "" for
+// anything that is not an HTTP(S) URL.
 func NormalizeURL(baseURL *url.URL, href string) string {
-	if href == "" || strings.HasPrefix(href, "#") || strings.HasPrefix(href, "javascript:") ||
-		strings.HasPrefix(href, "mailto:") || strings.HasPrefix(href, "tel:") {
+	href = strings.TrimSpace(href)
+	if href == "" || strings.HasPrefix(href, "#") {
 		return ""
 	}
 
@@ -77,7 +68,10 @@ func NormalizeURL(baseURL *url.URL, href string) string {
 	}
 
 	resolved := baseURL.ResolveReference(parsed)
-	resolved.Fragment = "" // Remove fragment
+	if (resolved.Scheme != "http" && resolved.Scheme != "https") || resolved.Host == "" {
+		return ""
+	}
+	resolved.Fragment = ""
 
 	return resolved.String()
 }
@@ -107,7 +101,7 @@ func IsValidURL(urlStr string) bool {
 // GetSubdomains extracts subdomains from response body
 func GetSubdomains(body, domain string) []string {
 	var subdomains []string
-	re := regexp.MustCompile(`(?i)[a-zA-Z0-9][-a-zA-Z0-9]*\.` + regexp.QuoteMeta(domain))
+	re := regexp.MustCompile(`(?i)(?:[a-z0-9][-a-z0-9]*\.)+` + regexp.QuoteMeta(domain) + `\b`)
 	matches := re.FindAllString(body, -1)
 
 	seen := make(map[string]bool)
@@ -149,23 +143,6 @@ func Unique(items []string) []string {
 		}
 	}
 	return result
-}
-
-// IsSameDomain checks if a URL belongs to the same domain (or subdomain)
-func IsSameDomain(urlStr, targetDomain string, includeSubs bool) bool {
-	parsed, err := url.Parse(urlStr)
-	if err != nil {
-		return false
-	}
-
-	host := strings.ToLower(parsed.Hostname())
-	targetDomain = strings.ToLower(targetDomain)
-
-	if includeSubs {
-		return host == targetDomain || strings.HasSuffix(host, "."+targetDomain)
-	}
-
-	return host == targetDomain
 }
 
 // IsInterestingPath checks if a URL path is worth probing for backups
